@@ -26,7 +26,7 @@ export const useMobileTop = (cfg, deps = []) => {
   }, deps);
 };
 
-export const MobileBackRow = ({ back = -1, label = 'Назад', mark = '←', right, onBack }) => {
+export const MobileBackRow = ({ back = -1, label = 'Назад', mark = '←', right, onBack, replaceBack = false }) => {
   const navigate = useNavigate();
   const cls = 'font-mono font-medium text-[11px] tracking-[0.06em] uppercase text-ink whitespace-nowrap';
   return (
@@ -36,7 +36,7 @@ export const MobileBackRow = ({ back = -1, label = 'Назад', mark = '←', r
           {mark} {label}
         </button>
       ) : typeof back === 'string' ? (
-        <Link to={back} className={cls}>
+        <Link to={back} replace={replaceBack} className={cls}>
           {mark} {label}
         </Link>
       ) : (

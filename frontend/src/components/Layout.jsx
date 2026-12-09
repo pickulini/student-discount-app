@@ -235,7 +235,9 @@ const LayoutInner = () => {
           <div className="md:hidden h-[64px]" />
           <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-bg px-5">
             <div className="border-t border-dashed border-ink pt-[14px] pb-[max(18px,env(safe-area-inset-bottom))] flex items-start justify-between">
-              {TABS.map((t) => {
+              {(user?.role === 'merchant'
+                ? [...TABS.slice(0, 3), { to: '/merchant/cashier', label: 'Касса' }, TABS[3]]
+                : TABS).map((t) => {
                 const active = t.to === pathname;
                 return (
                   <Link

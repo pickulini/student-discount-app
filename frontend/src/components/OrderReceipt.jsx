@@ -35,14 +35,55 @@ const OrderReceipt = () => {
   const [offer, setOffer] = useState(null);
   const [qr, setQr] = useState('');
   const [notFound, setNotFound] = useState(false);
+  const [pdf, setPdf] = useState(null);
+  const [pdfError, setPdfError] = useState('');
+  const file = pdf?.orderId === id ? pdf.file : null;
+
+  useEffect(() => {
+    let active = true;
+    setPdfError('');
+    api.get(`/orders/${id}/receipt.pdf`, { responseType: 'blob' })
+      .then(({ data }) => {
+        if (active) setPdf({ orderId: id, file: new File([data], `receipt-${id}.pdf`, { type: 'application/pdf' }) });
+      })
+      .catch(() => { if (active) setPdfError('Не удалось подготовить PDF. Обновите страницу и попробуйте снова.'); });
+    return () => { active = false; };
+  }, [id]);
+
+  const savePDF = () => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = file.name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+
+  const sharePDF = async () => {
+    if (!file) return;
+    if (!navigator.canShare?.({ files: [file] })) {
+      savePDF();
+      setPdfError('PDF скачан. Прикрепите его к письму или сообщению.');
+      return;
+    }
+    try {
+      await navigator.share({ files: [file], title: `Чек № ${id}` });
+    } catch (error) {
+      if (error.name !== 'AbortError') setPdfError('Не удалось поделиться. Сохраните PDF и прикрепите его вручную.');
+    }
+  };
+
 
   useMobileTop({
     back: '/',
     label: 'Закрыть',
     mark: '×',
     right: (
-      <button onClick={() => window.print()} className="btn-bracket text-[11px]">
-        Сохранить
+      <button onClick={savePDF} disabled={!file} className="btn-bracket text-[11px]">
+        PDF
       </button>
     ),
   });
@@ -96,11 +137,6 @@ const OrderReceipt = () => {
     offer?.latitude && offer?.longitude
       ? `https://yandex.ru/maps/?rtext=~${offer.latitude},${offer.longitude}&rtt=pd`
       : yandexSearchUrl(addr || place);
-
-  const mailBody = encodeURIComponent(
-    `Чек № ${pad6(order.id)}\n${place}${addr ? `, ${addr}` : ''}\n${order.offer_title}: ${money2(order.subtotal)}\n` +
-      `Скидка: −${money2(order.discount_amount)}\nБонусы: −${money2(order.bonus_amount)}\nИтого: ${rubInt(order.total_amount)}\nКод для кассы: ${code}`
-  );
 
   const steps = [
     `Покажите QR-код или код заказа кассиру ${place}.`,
@@ -195,6 +231,11 @@ const OrderReceipt = () => {
         <PrimaryButton as="a" href={routeHref} target="_blank" rel="noopener noreferrer" className="w-full">
           Проложить маршрут
         </PrimaryButton>
+        <div className="flex flex-wrap justify-center gap-4">
+          <TextButton onClick={savePDF} disabled={!file}>Скачать PDF</TextButton>
+          <TextButton onClick={sharePDF} disabled={!file}>Поделиться PDF</TextButton>
+        </div>
+        {pdfError && <p role="status" className="text-sm text-ink-soft">{pdfError}</p>}
         <TextButton as={Link} to="/order">Все мои чеки</TextButton>
       </div>
 
@@ -204,10 +245,9 @@ const OrderReceipt = () => {
           Проложить маршрут
         </PrimaryButton>
         <div className="flex flex-col items-start gap-1">
-          <TextButton onClick={() => window.print()}>Сохранить как PDF</TextButton>
-          <TextButton as="a" href={`mailto:${user?.email || ''}?subject=${encodeURIComponent(`Чек № ${pad6(order.id)}`)}&body=${mailBody}`}>
-            Отправить на почту
-          </TextButton>
+          <TextButton onClick={savePDF} disabled={!file}>Сохранить как PDF</TextButton>
+          <TextButton onClick={sharePDF} disabled={!file}>Поделиться PDF</TextButton>
+          {pdfError && <p role="status" className="text-sm text-ink-soft">{pdfError}</p>}
           <TextButton as={Link} to="/order">Все мои чеки</TextButton>
           <TextButton as={Link} to={`/support?order=${order.id}`}>Проблема с заказом</TextButton>
         </div>

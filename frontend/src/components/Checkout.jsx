@@ -36,7 +36,8 @@ const Checkout = () => {
   const purchase = useRef(null);
 
   useMobileTop({
-    back: -1,
+    back: `/offers/${id}`,
+    replaceBack: true,
     label: 'Назад',
     right: <span className="font-mono font-medium text-[11px] tracking-[0.06em] uppercase text-ink">Новый заказ</span>,
   });

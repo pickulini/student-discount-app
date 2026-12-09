@@ -1,4 +1,6 @@
 import SwiftUI
+import VisionKit
+import AVFoundation
 
 /// Профиль (макет 50): аватар, статус, статистика, разделы, публичный профиль и выход.
 struct ProfileView: View {
@@ -10,6 +12,7 @@ struct ProfileView: View {
     @State private var incoming: [JSON] = []
     @State private var subs: [JSON] = []
     @State private var confirmLogout = false
+    @State private var merchantCashier = false
 
     var body: some View {
         let u = session.user
@@ -31,6 +34,10 @@ struct ProfileView: View {
                     let line = [u.university_short.string, u.course.int.map { "\($0) курс" }].compactMap { $0 }.joined(separator: " · ")
                     if !line.isEmpty { Text(line).font(AppFont.text(13)).foregroundColor(p.inkSoft) }
                 }
+            }
+            if u.role.str == "merchant" {
+                Button("Открыть кассу партнёра") { merchantCashier = true }
+                    .buttonStyle(.primary)
             }
             if verified {
                 Leader(label: "Статус студента", value: u.student_verification_expires_at.date.map { "✓ ДО \(Fmt.ddmmyy($0))" } ?? "✓ ПОДТВЕРЖДЁН", valueBold: true)
@@ -78,6 +85,7 @@ struct ProfileView: View {
             }
         }
         .task { await load() }
+        .sheet(isPresented: $merchantCashier) { MobileMerchantCashier() }
         .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("Выйти", role: .destructive) { session.signOut() }
             Button("Отмена", role: .cancel) {}
@@ -237,5 +245,203 @@ struct PublicProfileView: View {
         }
         extras = (try? await API.shared.get("users/by-username/\(u)/extras")) ?? .null
         events = (try? await API.shared.get("users/by-username/\(u)/attending"))?.array ?? []
+    }
+}
+
+private struct MobileMerchantCashier: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var companies: [JSON] = []
+    @State private var events: [JSON] = []
+    @State private var companyID: Int64 = 0
+    @State private var eventID: Int64 = 0
+    @State private var locationID: Int64 = 0
+    @State private var code = ""
+    @State private var result: JSON?
+    @State private var admitted = false
+    @State private var busy = false
+    @State private var scanning = false
+    @State private var error: String?
+
+    private var locations: [JSON] {
+        companies.first { $0["id"].id == companyID }?.locations.array ?? []
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Доступ") {
+                    Picker("Компания", selection: $companyID) {
+                        Text("Выберите компанию").tag(Int64(0))
+                        ForEach(companies, id: \.merchantPickerID) { company in
+                            Text(company.name.str).tag(company["id"].id)
+                        }
+                    }
+                    Picker("Мероприятие", selection: $eventID) {
+                        Text("Все заказы компании").tag(Int64(0))
+                        ForEach(events.filter { $0.company_id.id == companyID }, id: \.merchantPickerID) { event in
+                            Text(event.title.str).tag(event["id"].id)
+                        }
+                    }
+                    if !locations.isEmpty {
+                        Picker("Точка", selection: $locationID) {
+                            Text("Без точки").tag(Int64(0))
+                            ForEach(locations, id: \.merchantPickerID) { location in
+                                Text(location.address.str).tag(location["id"].id)
+                            }
+                        }
+                    }
+                }
+                .disabled(busy)
+
+                Section("Билет") {
+                    Button("Сканировать QR", systemImage: "qrcode.viewfinder") {
+                        Task { await openCamera() }
+                    }
+                    .disabled(busy || companyID == 0)
+                    TextField("Код билета", text: $code)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .disabled(busy)
+                        .onChange(of: code) { _ in
+                            result = nil
+                            admitted = false
+                        }
+                    Button("Проверить") { Task { await perform(redeem: false) } }
+                        .disabled(busy || companyID == 0 || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if busy { ProgressView() }
+                }
+
+                if let result {
+                    Section {
+                        if admitted {
+                            Label("Проход разрешён", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        } else if let title = result.error_title.string {
+                            Text(title).font(.headline)
+                            if let details = result.error_text.string { Text(details) }
+                        } else if result.order["id"].id > 0 {
+                            Label("Билет действителен", systemImage: "checkmark.circle")
+                            Button("Отметить проход") { Task { await perform(redeem: true) } }
+                                .disabled(busy)
+                        }
+                        if let title = result.order.offer_title.string { Text(title).foregroundStyle(.secondary) }
+                    }
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("Касса партнёра")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+            .task { await load() }
+            .onChange(of: companyID) { _ in
+                eventID = 0
+                locationID = locations.first?["id"].id ?? 0
+                resetResult()
+            }
+            .onChange(of: eventID) { _ in resetResult() }
+            .onChange(of: locationID) { _ in resetResult() }
+            .sheet(isPresented: $scanning) {
+                NavigationStack {
+                    MerchantQRScanner { value in
+                        scanning = false
+                        code = value
+                    }
+                    .navigationTitle("Наведите камеру на QR")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { scanning = false } } }
+                }
+            }
+        }
+    }
+
+    private func resetResult() {
+        result = nil
+        admitted = false
+        error = nil
+    }
+
+    private func load() async {
+        do {
+            companies = try await API.shared.get("merchant/cabinet/companies").array
+            companyID = companies.first?["id"].id ?? 0
+            let list = try await API.shared.get("merchant/events")
+            events = list.array
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func openCamera() async {
+        guard DataScannerViewController.isSupported else {
+            error = "На этом устройстве можно ввести код вручную."
+            return
+        }
+        guard await AVCaptureDevice.requestAccess(for: .video), DataScannerViewController.isAvailable else {
+            error = "Разрешите доступ к камере в настройках или введите код вручную."
+            return
+        }
+        error = nil
+        scanning = true
+    }
+
+    private func perform(redeem: Bool) async {
+        guard !busy, companyID != 0 else { return }
+        let orderID = result?.order["id"].id ?? 0
+        if redeem && orderID == 0 { return }
+        let path = redeem ? "merchant/cabinet/redeem/\(orderID)" : "merchant/cabinet/redeem/check"
+        var body: [String: Any] = ["code": code.trimmingCharacters(in: .whitespacesAndNewlines)]
+        if eventID != 0 { body["offer_id"] = eventID }
+        if locationID != 0 { body["location_id"] = locationID }
+        error = nil
+        busy = true
+        defer { busy = false }
+        do {
+            let response = try await API.shared.request("POST", path, query: ["company_id": String(companyID)], body: .json(body))
+            admitted = redeem
+            result = response
+        } catch let failure as APIError where failure.status == 409 {
+            admitted = false
+            result = nil
+            error = "Статус билета изменился. Проверьте его повторно."
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private extension JSON {
+    var merchantPickerID: Int64 { self["id"].id }
+}
+
+private struct MerchantQRScanner: UIViewControllerRepresentable {
+    let onCode: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode) }
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
+                                               recognizesMultipleItems: false, isHighlightingEnabled: true)
+        scanner.delegate = context.coordinator
+        try? scanner.startScanning()
+        return scanner
+    }
+
+    func updateUIViewController(_ controller: DataScannerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: DataScannerViewController, coordinator: Coordinator) {
+        controller.stopScanning()
+    }
+
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        let onCode: (String) -> Void
+
+        init(onCode: @escaping (String) -> Void) { self.onCode = onCode }
+
+        func dataScanner(_ scanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
+            guard case .barcode(let barcode)? = addedItems.first, let value = barcode.payloadStringValue else { return }
+            scanner.stopScanning()
+            onCode(value)
+        }
     }
 }

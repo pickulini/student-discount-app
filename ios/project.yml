@@ -39,7 +39,7 @@ targets:
           - JetBrainsMono-Bold.ttf
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        NSCameraUsageDescription: Камера нужна, чтобы сфотографировать студенческий билет для верификации.
+        NSCameraUsageDescription: Камера нужна для сканирования QR-билетов и фотографирования студенческого билета.
         NSLocationWhenInUseUsageDescription: Геопозиция нужна, чтобы показать места со скидками рядом с вами и расстояние до них.
         NSPhotoLibraryUsageDescription: Доступ к фото нужен, чтобы выбрать снимок студенческого билета или аватар.
         ITSAppUsesNonExemptEncryption: false

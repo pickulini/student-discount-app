@@ -167,6 +167,7 @@ func NewRouterProto(
 		r.Get("/api/v1/orders", orderHandler.GetUserOrders)
 		r.Get("/api/v1/orders/{id}", orderHandler.GetOrder)
 		r.Get("/api/v1/orders/{id}/qr", cabinetHandler.OrderQR)
+		r.Get("/api/v1/orders/{id}/receipt.pdf", cabinetHandler.OrderPDF)
 		r.Post("/api/v1/orders/{id}/confirm", orderHandler.ConfirmOrder)
 		// UpdateStatus и RefundOrder — ниже, в админ-группе: это операции над ЛЮБЫМ
 		// заказом, а не только своим, поэтому они не должны быть доступны рядовому

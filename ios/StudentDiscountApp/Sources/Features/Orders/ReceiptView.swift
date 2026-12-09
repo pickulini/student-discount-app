@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Чек заказа (макет 03): бумажный чек на «столе», QR и код для кассы.
 struct ReceiptView: View {
@@ -12,6 +13,10 @@ struct ReceiptView: View {
     @State private var offer: JSON = .null
     @State private var orders: [JSON] = []
     @State private var notFound = false
+    @State private var pdf: ReceiptPDF?
+    @State private var exportsPDF = false
+    @State private var pdfError: String?
+    @State private var loadingPDF = false
 
     var body: some View {
         Group {
@@ -24,23 +29,41 @@ struct ReceiptView: View {
             }
         }
         .task { await load() }
+        .fileExporter(isPresented: $exportsPDF, document: pdf, contentType: .pdf,
+                      defaultFilename: "receipt-\(orderID).pdf") { result in
+            if case .failure(let error) = result { pdfError = error.localizedDescription }
+        }
     }
 
     private var header: some View {
         BackHeader("Закрыть", mark: "×", action: { session.popToRoot() }) {
-            if let order {
-                ShareLink(item: shareText(order)) {
-                    Text("[ СОХРАНИТЬ ]").font(AppFont.mono(11, .medium)).em(0.04, 11).foregroundColor(p.ink)
-                }
+            if order != nil {
+                Button("[ PDF ]") { Task { await savePDF() } }
+                    .font(AppFont.mono(11, .medium)).foregroundColor(p.ink)
+                    .disabled(loadingPDF)
             }
         }
     }
 
     private func code(_ o: JSON) -> String { "\(Fmt.pad(o["id"].id % 10000, 4)) · \(o.redeem_code.str)" }
 
-    private func shareText(_ o: JSON) -> String {
-        let place = o.company_name.string ?? o.offer_title.str
-        return "Чек № \(Fmt.pad(o["id"].id))\n\(place)\n\(o.offer_title.str)\nИтого: \(Fmt.rub(o.total_amount.num))\nКод для кассы: \(code(o))"
+    private func fetchPDF() async {
+        guard !loadingPDF else { return }
+        loadingPDF = true
+        pdfError = nil
+        defer { loadingPDF = false }
+        do {
+            pdf = ReceiptPDF(data: try await API.shared.receiptPDF(orderID), filename: "receipt-\(orderID).pdf")
+        } catch is CancellationError {
+            return
+        } catch {
+            pdfError = error.localizedDescription
+        }
+    }
+
+    private func savePDF() async {
+        if pdf == nil { await fetchPDF() }
+        exportsPDF = pdf != nil
     }
 
     @ViewBuilder
@@ -58,6 +81,16 @@ struct ReceiptView: View {
                 .padding(.horizontal, 20)
                 VStack(spacing: 20) {
                     Button("Проложить маршрут") { route(place: place, addr: addr) }.buttonStyle(.primary)
+                    if let pdf {
+                        ShareLink(item: pdf, preview: SharePreview("Чек № \(Fmt.pad(orderID))")) {
+                            Text("Поделиться PDF")
+                        }
+                        .buttonStyle(.bracket)
+                    } else {
+                        Button(loadingPDF ? "Готовим PDF…" : "Подготовить PDF") { Task { await fetchPDF() } }
+                            .buttonStyle(.bracket).disabled(loadingPDF)
+                    }
+                    ErrorText(text: pdfError)
                     Button("Все мои чеки") { session.push(.orders) }.buttonStyle(.bracket)
                     Button("Проблема с заказом") { session.push(.support(topic: "order:\(o["id"].id)")) }.buttonStyle(.bracket(11))
                 }
@@ -67,7 +100,11 @@ struct ReceiptView: View {
         }
         .background(p.desk.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .refreshable { await load() }
+        .task(id: orderID) { if pdf == nil { await fetchPDF() } }
+        .refreshable {
+            await load()
+            await fetchPDF()
+        }
     }
 
     private func paper(_ o: JSON, place: String, addr: String?) -> some View {
@@ -93,6 +130,38 @@ struct ReceiptView: View {
             if order == nil { notFound = true }
         }
         orders = (try? await API.shared.get("orders"))?.array ?? orders
+    }
+}
+
+private struct ReceiptPDF: FileDocument, Transferable {
+    static let readableContentTypes: [UTType] = [.pdf]
+    let data: Data
+    let filename: String
+
+    init(data: Data, filename: String) {
+        self.data = data
+        self.filename = filename
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.init(data: data, filename: configuration.file.preferredFilename ?? "receipt.pdf")
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .pdf) { receipt in
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Receipts", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent(receipt.filename)
+            try receipt.data.write(to: file, options: .atomic)
+            return SentTransferredFile(file)
+        }
     }
 }
 

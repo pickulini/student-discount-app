@@ -95,7 +95,8 @@ const OfferDetail = () => {
   const hasCompany = !!data?.offer?.company_id;
   useMobileTop(
     {
-      back: -1,
+      back: "/",
+      replaceBack: true,
       label: 'Назад',
       right: hasCompany ? (
         <button onClick={() => toggleRef.current?.()} disabled={subBusy} className="btn-bracket text-[11px]">

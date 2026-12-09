@@ -24,9 +24,12 @@ const Login = () => {
     setError(null);
     try {
       const res = await api.post('/auth/login', { email: email.trim(), password });
-      await login(res.data.access_token, res.data.refresh_token);
-      const from = location.state?.from?.pathname;
-      navigate(from && from !== '/login' ? from : '/', { replace: true });
+      const user = await login(res.data.access_token, res.data.refresh_token);
+      const from = location.state?.from;
+      const destination = from?.pathname && from.pathname !== '/login'
+        ? from
+        : user.role === 'merchant' ? '/merchant' : '/';
+      navigate(destination, { replace: true });
     } catch (err) {
       const status = err.response?.status;
       const left = Number(err.response?.headers?.['x-ratelimit-remaining']);

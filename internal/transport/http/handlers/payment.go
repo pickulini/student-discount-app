@@ -110,6 +110,11 @@ func (h *PaymentHandler) ConfirmPayment(w http.ResponseWriter, r *http.Request) 
 
     ret := safeReturn(r.URL.Query().Get("r"))
     done := payment.Status == "completed" || payment.Status == "succeeded"
+    if done && r.Method == http.MethodGet {
+        w.Header().Set("Cache-Control", "no-store")
+        http.Redirect(w, r, ret, http.StatusSeeOther)
+        return
+    }
 
     if r.Method == http.MethodPost {
         if !done {
@@ -135,18 +140,13 @@ func (h *PaymentHandler) ConfirmPayment(w http.ResponseWriter, r *http.Request) 
     <div class="rule2"></div>
     <div class="total"><span>Итого</span><i></i><b>` + rub(payment.Amount) + `</b></div>
     <div class="rule"></div>`
-    if done {
-        body += `
-    <div class="stamp">✓ Уже оплачено</div>
-    <a class="btn" href="` + html.EscapeString(ret) + `">Вернуться</a>`
-    } else {
-        body += `
+    body += `
     <p class="note">Это учебная эмуляция СБП: деньги не списываются, баланс пополнится сразу после подтверждения.</p>
-    <form method="POST" action="` + html.EscapeString(r.URL.RequestURI()) + `">
+    <form id="confirm-payment" method="POST" action="` + html.EscapeString(r.URL.RequestURI()) + `">
         <button type="submit" class="btn">Подтвердить оплату</button>
     </form>
-    <a class="link" href="` + html.EscapeString(ret) + `">[ Отмена ]</a>`
-    }
+    <p id="payment-error" class="note" role="alert" hidden>Не удалось подтвердить оплату. Попробуйте ещё раз.</p>
+    <a class="link" id="checkout-return" href="` + html.EscapeString(ret) + `">[ Отмена ]</a>`
     w.Write([]byte(checkoutPage("Оплата через СБП", body)))
 }
 
@@ -172,8 +172,7 @@ func (h *PaymentHandler) PaymentDone(w http.ResponseWriter, r *http.Request) {
     }
     body += `
     <div class="rule"></div>
-    <a class="btn" href="` + html.EscapeString(ret) + `">Продолжить</a>
-    <script>setTimeout(function(){ location.replace(` + strconv.Quote(ret) + `) }, 2500)</script>`
+    <a class="btn" id="checkout-return" data-auto-return href="` + html.EscapeString(ret) + `">Продолжить</a>`
     w.Write([]byte(checkoutPage("Оплачено", body)))
 }
 
@@ -254,6 +253,38 @@ form { margin: 0; }
   </div>
   <div class="tear"></div>
 </div>
+<script>
+(function () {
+  var back = document.getElementById('checkout-return');
+  if (back) {
+    var leave = function () { location.replace(back.href); };
+    back.addEventListener('click', function (event) {
+      event.preventDefault();
+      leave();
+    });
+    if (back.hasAttribute('data-auto-return')) setTimeout(leave, 2500);
+  }
+
+  var form = document.getElementById('confirm-payment');
+  if (!form || !window.fetch) return;
+  var button = form.querySelector('button');
+  var error = document.getElementById('payment-error');
+  form.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true;
+    error.hidden = true;
+    try {
+      var response = await fetch(form.action, { method: 'POST' });
+      if (!response.ok || !response.redirected) throw new Error('Payment not confirmed');
+      location.replace(response.url);
+    } catch (failure) {
+      error.hidden = false;
+      button.disabled = false;
+    }
+  });
+})();
+</script>
 </body>
 </html>`
 }

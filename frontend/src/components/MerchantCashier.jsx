@@ -327,7 +327,7 @@ const MerchantCashier = () => {
                 Точка: {location ? location.address : 'любая'} ↓
               </button>
               {pointOpen && (
-                <div className="absolute right-0 top-full mt-3 z-20 bg-bg border border-dashed border-ink min-w-[240px] py-2">
+                <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-3 z-20 bg-bg border border-dashed border-ink min-w-[220px] max-w-[85vw] py-2">
                   {locations.map((l) => (
                     <button
                       key={l.id}
@@ -400,7 +400,7 @@ const MerchantCashier = () => {
                 4 цифры и 4 буквы из чека. Или отсканируйте QR камерой устройства.
               </div>
             </label>
-            <div className="flex items-center gap-5">
+            <div className="flex flex-wrap items-center gap-3 sm:gap-5">
               <PrimaryButton type="submit" disabled={busy}>
                 Проверить
               </PrimaryButton>

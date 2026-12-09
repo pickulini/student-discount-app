@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Link, NavLink, Outlet, Navigate, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/client';
 import { Avatar, PrimaryButton, TextButton, Rule, Rule2, VRule } from './merchant/kit';
@@ -26,6 +26,7 @@ const STORAGE_KEY = 'merchant.company';
 const MerchantLayout = () => {
   const { user, loading } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [companies, setCompanies] = useState([]);
   const [companyId, setCompanyIdState] = useState(() => {
     try {
@@ -77,7 +78,18 @@ const MerchantLayout = () => {
   }, [companies, companyId]);
 
   if (loading) return null;
-  if (!user || user.role !== 'merchant') return <Navigate to="/" />;
+  const loginState = { from: { pathname: location.pathname, search: location.search, hash: location.hash } };
+  if (!user) return <Navigate to="/login" state={loginState} replace />;
+  if (user.role !== 'merchant') {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-lg flex-col items-start justify-center gap-5 px-5">
+        <h1 className="font-display text-2xl">Кабинет партнёра</h1>
+        <p>Эта страница доступна аккаунтам с ролью партнёра.</p>
+        <PrimaryButton as={Link} to="/login" state={loginState}>Войти как партнёр</PrimaryButton>
+        <TextButton as={Link} to="/">На главную</TextButton>
+      </main>
+    );
+  }
 
   const selected = companies.find((c) => String(c.id) === companyId);
   const pickerLabel = selected ? selected.name : `Все (${companies.length})`;
@@ -99,7 +111,7 @@ const MerchantLayout = () => {
               КАБИНЕТ ПАРТНЁРА
             </span>
           </div>
-          <div className="flex items-center gap-6">
+          <div className="flex min-w-0 items-center gap-3 sm:gap-6">
             <div className="relative" ref={pickerRef}>
               <button
                 onClick={() => setPickerOpen((v) => !v)}
@@ -108,7 +120,7 @@ const MerchantLayout = () => {
                 Компания: {pickerLabel} ↓
               </button>
               {pickerOpen && (
-                <div className="absolute right-0 top-full mt-3 z-30 bg-bg border border-dashed border-ink min-w-[240px] py-2">
+                <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-3 z-30 bg-bg border border-dashed border-ink min-w-[220px] max-w-[85vw] py-2">
                   {[{ id: 'all', name: `Все (${companies.length})` }, ...companies].map((c) => (
                     <button
                       key={c.id}
@@ -143,7 +155,7 @@ const MerchantLayout = () => {
         {/* Тело */}
         <div className="mt-7 flex flex-col lg:flex-row items-start gap-6 lg:gap-10">
           <aside className="w-full lg:w-[220px] shrink-0">
-            <nav className="flex lg:flex-col gap-1 overflow-x-auto no-scrollbar">
+            <nav className="flex flex-wrap lg:flex-col gap-x-3 gap-y-1">
               {NAV.map((item) => (
                 <NavLink
                   key={item.to}
@@ -162,9 +174,9 @@ const MerchantLayout = () => {
                 </NavLink>
               ))}
             </nav>
-            <div className="hidden lg:flex flex-col gap-[14px] pt-[14px] items-start">
+            <div className="flex flex-wrap lg:flex-col gap-[14px] pt-[14px] items-start">
               <Rule className="w-full" />
-              <PrimaryButton className="w-full" onClick={() => navigate('/merchant/offers/new')}>
+              <PrimaryButton className="lg:w-full" onClick={() => navigate('/merchant/offers/new')}>
                 + Предложение
               </PrimaryButton>
               <TextButton onClick={() => navigate('/merchant/events/new')}>+ Ивент</TextButton>

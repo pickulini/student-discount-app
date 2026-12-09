@@ -206,15 +206,24 @@ actor API {
 
     @discardableResult
     func request(_ method: String, _ path: String, query: [String: String] = [:], body: Body = .none, auth: Bool = true) async throws -> JSON {
-        try await send(method, path, query: query, body: body, auth: auth, retried: false)
+        let data = try await send(method, path, query: query, body: body, auth: auth, retried: false)
+        return (try? JSON(data: data)) ?? .null
     }
 
-    private func send(_ method: String, _ path: String, query: [String: String], body: Body, auth: Bool, retried: Bool) async throws -> JSON {
+    func receiptPDF(_ orderID: Int64) async throws -> Data {
+        let data = try await send("GET", "orders/\(orderID)/receipt.pdf", query: [:], body: .none,
+                                  auth: true, retried: false, accept: "application/pdf")
+        guard data.starts(with: Data("%PDF-".utf8)) else { throw APIError.decoding }
+        return data
+    }
+
+    private func send(_ method: String, _ path: String, query: [String: String], body: Body, auth: Bool, retried: Bool,
+                      accept: String = "application/json") async throws -> Data {
         var comps = URLComponents(url: AppConfig.apiBase.appendingPathComponent(path.hasPrefix("/") ? String(path.dropFirst()) : path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { comps.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) } }
         var req = URLRequest(url: comps.url!)
         req.httpMethod = method
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(accept, forHTTPHeaderField: "Accept")
         req.setValue(API.userAgent, forHTTPHeaderField: "User-Agent")
         if auth, let token = await freshToken() {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -252,18 +261,18 @@ actor API {
 
         if http.statusCode == 401, auth, !path.hasPrefix("auth/"), !path.hasPrefix("/auth/") {
             if !retried, API.refreshToken != nil, let _ = await refresh() {
-                return try await send(method, path, query: query, body: body, auth: auth, retried: true)
+                return try await send(method, path, query: query, body: body, auth: auth, retried: true, accept: accept)
             }
             API.clearTokens()
             if let cb = API.onSessionExpired { await MainActor.run { cb() } }
             throw APIError.unauthorized
         }
 
-        let json = data.isEmpty ? JSON.null : ((try? JSON(data: data)) ?? .null)
         guard (200..<300).contains(http.statusCode) else {
+            let json = (try? JSON(data: data)) ?? .null
             throw APIError.server(http.statusCode, json.error.string ?? json.message.string ?? "")
         }
-        return json
+        return data
     }
 
     // MARK: сокращения
