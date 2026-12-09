@@ -2,6 +2,8 @@ package handlers
 
 import (
     "encoding/json"
+    "errors"
+    "io"
     "net/http"
     "strconv"
     "time"
@@ -175,7 +177,15 @@ func (h *EventHandler) Schedule(w http.ResponseWriter, r *http.Request) {
         writeError(w, http.StatusBadRequest, "invalid id")
         return
     }
-    order, err := h.uc.ScheduleEvent(r.Context(), userID, id)
+    var req struct {
+        RequestID string `json:"request_id"`
+    }
+    err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
+    if err != nil && !errors.Is(err, io.EOF) {
+        writeError(w, http.StatusBadRequest, "invalid request")
+        return
+    }
+    order, err := h.uc.ScheduleEvent(r.Context(), userID, id, req.RequestID)
     if err != nil {
         writeError(w, http.StatusBadRequest, err.Error())
         return

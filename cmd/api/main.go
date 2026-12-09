@@ -105,7 +105,7 @@ func main() {
     adminHandler := handlers.NewAdminHandler(adminUsecase)
     supportHandler := handlers.NewSupportHandler(supportUsecase)
     merchantHandler := handlers.NewMerchantHandler(merchantUsecase)
-    paymentHandler := handlers.NewPaymentHandler(paymentUsecase)
+    paymentHandler := handlers.NewPaymentHandler(paymentUsecase, cfg.DemoPaymentsEnabled)
     auditHandler := handlers.NewAuditHandler(auditUsecase)
     tagHandler := handlers.NewTagHandler(tagUsecase)
     friendHandler := handlers.NewFriendHandler(friendUsecase)

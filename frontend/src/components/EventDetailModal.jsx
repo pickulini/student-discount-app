@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/client';
 import { formatRecurrence } from '../utils/recurrence';
+import { goToEvent } from '../utils/events';
 import { useAuth } from '../context/AuthContext';
 import { Button, ErrorText, Badge } from '../design/UI';
 
@@ -35,18 +36,14 @@ const EventDetailModal = ({ event: initialEvent, onClose, onAttendeeChange }) =>
     setLoading(true);
     setError('');
     try {
-      const res = await api.post(`/events/${event.id}/schedule`);
-      const order = res.data;
+      const order = await goToEvent(event.id);
 
-      if (!isPaid || order.status === 'paid') {
-        // бесплатный — сразу paid
-        await api.post(`/orders/${order.id}/confirm`).catch(() => {});
+      if (!isPaid) {
         setEvent({ ...event, my_attendee_status: 'going' });
         if (onAttendeeChange) onAttendeeChange();
       } else {
-        // платный — ведём в /order
         onClose();
-        navigate('/order');
+        navigate(`/orders/${order.id}`);
       }
     } catch (err) {
       setError(err.response?.data?.error || 'Ошибка');

@@ -13,6 +13,8 @@ const formatCode = (raw) => {
   return s.length > 4 ? `${s.slice(0, 4)} · ${s.slice(4)}` : s;
 };
 
+const isTicketQR = (value) => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+
 const money2 = (v) => Number(v || 0).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 const Receipt = ({ result, redeemed }) => {
@@ -101,6 +103,26 @@ const MerchantCashier = () => {
   const { scope, companies, selected } = useOutletContext();
   const [params] = useSearchParams();
   const [code, setCode] = useState(formatCode(params.get('code')));
+  const [checkedCode, setCheckedCode] = useState('');
+  const [events, setEvents] = useState([]);
+  const [eventId, setEventId] = useState('');
+  const [admitOnScan, setAdmitOnScan] = useState(false);
+  const eventOptions = events.filter((event) =>
+    !scope.company_id || scope.company_id === 'all' || String(event.company_id) === String(scope.company_id)
+  );
+  const selectedEvent = eventOptions.find((event) => String(event.id) === eventId);
+  const offerId = selectedEvent?.id ?? null;
+
+  useEffect(() => {
+    let active = true;
+    api.get('/merchant/events').then(({ data }) => {
+      if (active) setEvents(data || []);
+    }).catch(() => {
+      if (active) setError('Не удалось загрузить мероприятия');
+    });
+    return () => { active = false; };
+  }, []);
+
   const [result, setResult] = useState(null);
   const [redeemed, setRedeemed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -112,6 +134,7 @@ const MerchantCashier = () => {
   const [pointOpen, setPointOpen] = useState(false);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
+  const scanRequestRef = useRef(0);
 
   const locations = useMemo(
     () => (selected ? selected.locations : companies.flatMap((c) => c.locations)) || [],
@@ -139,20 +162,44 @@ const MerchantCashier = () => {
     loadToday();
   }, [scope.company_id]);
 
-  const check = async (value = code) => {
-    if (value.replace(/[^0-9A-Z]/g, '').length !== 8) {
+  const submitRedemption = (orderId, ticketCode) =>
+    api.post(`/merchant/cabinet/redeem/${orderId}`, {
+      code: ticketCode,
+      location_id: locationId,
+      offer_id: offerId,
+    }, { params: scope });
+
+  const showAdmitted = (data) => {
+    setResult(data);
+    setRedeemed(true);
+    loadToday();
+  };
+
+  const check = async (value = code, admit = false) => {
+    if (!isTicketQR(value) && value.replace(/[^0-9A-Z]/g, '').length !== 8) {
       setError('Код из чека — 4 цифры и 4 буквы, например 0512 · KX7Q.');
       return;
     }
     setBusy(true);
     setError('');
+    setResult(null);
+    setCheckedCode('');
     setRedeemed(false);
     setRejecting(false);
     try {
-      const r = await api.post('/merchant/cabinet/redeem/check', { code: value, location_id: locationId }, { params: scope });
+      const r = await api.post('/merchant/cabinet/redeem/check', { code: value, location_id: locationId, offer_id: offerId }, { params: scope });
       setResult(r.data);
+      setCheckedCode(value);
+      if (admit && selectedEvent && r.data.order && !r.data.error_code) {
+        const admitted = await submitRedemption(r.data.order.id, value);
+        showAdmitted(admitted.data);
+      }
     } catch (e) {
-      setError(e.response?.data?.error || 'Не удалось проверить код');
+      if (e.response?.status === 409 && e.response.data?.error_code) {
+        setResult(e.response.data);
+      } else {
+        setError(e.response?.data?.error || 'Не удалось проверить код');
+      }
     } finally {
       setBusy(false);
     }
@@ -168,10 +215,8 @@ const MerchantCashier = () => {
     setBusy(true);
     setError('');
     try {
-      const r = await api.post(`/merchant/cabinet/redeem/${result.order.id}`, { location_id: locationId }, { params: scope });
-      setResult(r.data);
-      setRedeemed(true);
-      loadToday();
+      const r = await submitRedemption(result.order.id, checkedCode);
+      showAdmitted(r.data);
     } catch (e) {
       if (e.response?.status === 409 && e.response.data) setResult(e.response.data);
       else setError(e.response?.data?.error || 'Не удалось погасить заказ');
@@ -203,48 +248,65 @@ const MerchantCashier = () => {
     setRejecting(false);
   };
 
-  // --- QR: BarcodeDetector есть в Chrome/Edge; в остальных браузерах вводим код руками.
   const stopScan = () => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
+    scanRequestRef.current += 1;
+    streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     setScanning(false);
   };
-  useEffect(() => stopScan, []);
+  useEffect(() => () => {
+    scanRequestRef.current += 1;
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+  }, []);
+
   const startScan = async () => {
-    setError('');
-    if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
-      setError('Этот браузер не умеет читать QR. Откройте кассу в Chrome или введите код вручную.');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError('Камера требует защищённого соединения. Можно ввести код вручную.');
       return;
     }
+    const request = ++scanRequestRef.current;
+    setError('');
+    setScanning(true);
     try {
+      const { default: decodeQR } = await import('jsqr');
+      if (request !== scanRequestRef.current) return;
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      const video = videoRef.current;
+      if (!video || request !== scanRequestRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
-      setScanning(true);
-      setTimeout(async () => {
-        if (!videoRef.current) return;
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-        const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-        const tick = async () => {
-          if (!streamRef.current || !videoRef.current) return;
-          try {
-            const found = await detector.detect(videoRef.current);
-            if (found.length > 0) {
-              const value = formatCode(found[0].rawValue);
-              stopScan();
-              setCode(value);
-              check(value);
-              return;
-            }
-          } catch {
-            /* кадр не готов */
+      video.srcObject = stream;
+      await video.play();
+
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) throw new Error('Canvas unavailable');
+      const scan = () => {
+        if (streamRef.current !== stream || !videoRef.current) return;
+        if (video.readyState >= 2 && video.videoWidth > 0) {
+          canvas.width = Math.min(video.videoWidth, 640);
+          canvas.height = Math.round(video.videoHeight * canvas.width / video.videoWidth);
+          context.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const frame = context.getImageData(0, 0, canvas.width, canvas.height);
+          const raw = decodeQR(frame.data, frame.width, frame.height, { inversionAttempts: 'dontInvert' })?.data;
+          if (raw && (isTicketQR(raw) || /^\d{4}[A-Z0-9]{4}$/i.test(raw))) {
+            const value = isTicketQR(raw) ? raw : formatCode(raw);
+            stopScan();
+            setCode(isTicketQR(value) ? '' : value);
+            check(value, admitOnScan);
+            return;
           }
-          requestAnimationFrame(tick);
-        };
-        tick();
-      }, 50);
+        }
+        setTimeout(scan, 100);
+      };
+      scan();
     } catch {
-      setError('Нет доступа к камере. Разрешите камеру в браузере или введите код вручную.');
+      if (request !== scanRequestRef.current) return;
+      stopScan();
+      setError('Не удалось запустить камеру. Проверьте разрешение или введите код вручную.');
     }
   };
 
@@ -303,6 +365,29 @@ const MerchantCashier = () => {
             }}
           >
             <label className="flex flex-col gap-2">
+              <FieldLabel>Мероприятие</FieldLabel>
+              <select
+                className="border border-ink bg-bg px-3 py-2"
+                value={selectedEvent ? eventId : ''}
+                disabled={scanning || busy}
+                onChange={(e) => {
+                  setEventId(e.target.value);
+                  setAdmitOnScan(false);
+                  reset();
+                }}
+              >
+                <option value="">Все заказы компании</option>
+                {eventOptions.map((event) => <option key={event.id} value={event.id}>{event.title}</option>)}
+              </select>
+            </label>
+            {selectedEvent && (
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={admitOnScan} disabled={scanning || busy}
+                  onChange={(e) => setAdmitOnScan(e.target.checked)} />
+                Отмечать проход сразу после сканирования
+              </label>
+            )}
+            <label className="flex flex-col gap-2">
               <FieldLabel>Код заказа</FieldLabel>
               <input
                 value={code}
@@ -312,7 +397,7 @@ const MerchantCashier = () => {
                 className="border-b-2 border-ink pb-[10px] bg-transparent outline-none font-display font-bold text-[36px] tracking-[0.04em] text-ink placeholder:text-ink-faint"
               />
               <div className="text-[12px] leading-[18px] text-ink-soft">
-                4 цифры и 4 буквы из чека. Или отсканируйте QR камерой ноутбука.
+                4 цифры и 4 буквы из чека. Или отсканируйте QR камерой устройства.
               </div>
             </label>
             <div className="flex items-center gap-5">
@@ -322,11 +407,11 @@ const MerchantCashier = () => {
               {scanning ? (
                 <TextButton type="button" onClick={stopScan}>Остановить камеру</TextButton>
               ) : (
-                <TextButton type="button" onClick={startScan}>Сканировать QR</TextButton>
+                <TextButton type="button" onClick={startScan} disabled={busy}>Сканировать QR</TextButton>
               )}
             </div>
           </form>
-          {scanning && <video ref={videoRef} className="w-full bg-ink aspect-video object-cover" muted playsInline />}
+          <video ref={videoRef} hidden={!scanning} className="w-full bg-ink aspect-video object-cover" muted playsInline />
           <ErrorLine>{error}</ErrorLine>
 
           {result?.error_code && (

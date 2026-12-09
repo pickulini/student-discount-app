@@ -22,6 +22,7 @@ type Config struct {
     SMTPUser        string
     SMTPPassword    string
     FrontendURL     string
+    DemoPaymentsEnabled bool
     PaymentWebhookSecret string
     LoginRateLimitPerMin int
 }
@@ -43,6 +44,7 @@ func Load() *Config {
         SMTPUser:      getEnv("SMTP_USER", ""),
         SMTPPassword:  getEnv("SMTP_PASSWORD", ""),
         FrontendURL:   getEnv("FRONTEND_URL", "http://localhost:3000"),
+        DemoPaymentsEnabled: os.Getenv("ENABLE_DEMO_PAYMENTS") == "true",
         PaymentWebhookSecret: getEnv("PAYMENT_WEBHOOK_SECRET", ""),
         LoginRateLimitPerMin: getEnvAsInt("LOGIN_RATE_LIMIT_PER_MIN", 10),
     }
@@ -52,7 +54,7 @@ func Load() *Config {
     if cfg.JWTSecret == "change-me-in-production" {
         log.Println("WARNING: JWT_SECRET is not set, using an insecure default. Set JWT_SECRET before deploying to production!")
     }
-    if cfg.PaymentWebhookSecret == "" {
+    if cfg.DemoPaymentsEnabled && cfg.PaymentWebhookSecret == "" {
         // Fallback so the app keeps working out of the box, but this is not safe for production:
         // anyone who can read the (weak, possibly default) JWT secret could also forge payment webhooks.
         log.Println("WARNING: PAYMENT_WEBHOOK_SECRET is not set, deriving it from JWT_SECRET. Set a dedicated PAYMENT_WEBHOOK_SECRET before deploying to production!")

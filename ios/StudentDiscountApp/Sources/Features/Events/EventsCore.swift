@@ -75,8 +75,8 @@ enum EventsCore {
 
     /// «Пойду»: бесплатный — запись сразу; платный — заказ и оплата с кошелька.
     @discardableResult
-    static func go(_ id: Int64) async throws -> JSON {
-        let order = try await API.shared.post("events/\(id)/schedule")
+    static func go(_ id: Int64, requestID: String) async throws -> JSON {
+        let order = try await API.shared.post("events/\(id)/schedule", ["request_id": requestID])
         if !order.isNull, !["paid", "completed"].contains(order.status.str), order["id"].id > 0 {
             try await API.shared.post("orders/\(order["id"].id)/confirm")
         }

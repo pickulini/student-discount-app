@@ -13,6 +13,7 @@ struct EventDetailView: View {
     @State private var notFound = false
     @State private var busy = ""
     @State private var error: (String, String, Bool)?
+    @State private var ticketRequestID = UUID().uuidString
 
     var body: some View {
         if notFound {
@@ -100,7 +101,12 @@ struct EventDetailView: View {
                     if going {
                         Button("✓ Вы идёте") {}.buttonStyle(.primary).allowsHitTesting(false)
                     } else {
-                        Button(busy == "go" ? "…" : price > 0 ? "Билет · \(Fmt.rub(price))" : "✓ Пойду") { run("go") { try await EventsCore.go(id) } }
+                        Button(busy == "go" ? "…" : price > 0 ? "Билет · \(Fmt.rub(price))" : "✓ Пойду") {
+                            run("go") {
+                                try await EventsCore.go(id, requestID: ticketRequestID)
+                                ticketRequestID = UUID().uuidString
+                            }
+                        }
                             .buttonStyle(.primary).disabled(!busy.isEmpty)
                     }
                     if going {

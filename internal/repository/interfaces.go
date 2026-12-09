@@ -116,7 +116,7 @@ type OrderRepository interface {
     GetByID(ctx context.Context, id int64) (*domain.Order, error)
     GetByUserID(ctx context.Context, userID int64) ([]domain.Order, error)
     UpdateStatus(ctx context.Context, id int64, status string) error
-    UpdateStatusTx(ctx context.Context, tx pgx.Tx, id int64, status string) error
+    TransitionStatus(ctx context.Context, tx pgx.Tx, id int64, from, to string) (bool, error)
 }
 
 // ---- Account ----

@@ -101,11 +101,19 @@ export async function loadEventMeta(ids) {
  * «Пойду»: бесплатный ивент — запись сразу; платный — заказ и оплата с кошелька.
  * Возвращает созданный заказ.
  */
+const pendingEventPurchases = new Map();
+
 export async function goToEvent(eventId) {
-  const r = await api.post(`/events/${eventId}/schedule`);
+  let requestId = pendingEventPurchases.get(eventId);
+  if (!requestId) {
+    requestId = crypto.randomUUID();
+    pendingEventPurchases.set(eventId, requestId);
+  }
+  const r = await api.post(`/events/${eventId}/schedule`, { request_id: requestId });
   const order = r.data;
   if (order && order.status !== 'paid' && order.status !== 'completed') {
     await api.post(`/orders/${order.id}/confirm`);
   }
+  if (pendingEventPurchases.get(eventId) === requestId) pendingEventPurchases.delete(eventId);
   return order;
 }

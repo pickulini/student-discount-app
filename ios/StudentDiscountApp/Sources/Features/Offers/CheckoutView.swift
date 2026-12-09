@@ -16,6 +16,7 @@ struct CheckoutView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var payURL: URL?
+    @State private var purchaseID = UUID().uuidString
 
     var body: some View {
         if let offer, let wallet, let bonus {
@@ -154,7 +155,7 @@ struct CheckoutView: View {
         error = nil
         defer { busy = false }
         do {
-            let r = try await API.shared.post("orders", ["offer_id": offerID, "bonus_points": Int(bonus)])
+            let r = try await API.shared.post("orders", ["offer_id": offerID, "bonus_points": Int(bonus), "request_id": purchaseID])
             let oid = r["id"].id
             try await API.shared.post("orders/\(oid)/confirm")
             // Вместо оплаты — чек: подменяем текущий экран.

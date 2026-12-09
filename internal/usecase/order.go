@@ -9,6 +9,7 @@ import (
     "time"
     "your-project/internal/domain"
     "your-project/internal/repository"
+    "github.com/jackc/pgx/v5"
     "github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -72,6 +73,7 @@ func NewOrderUsecase(
 }
 
 type CreateOrderInput struct {
+    RequestID string
     UserID      int64
     OfferID     int64
     LocationID  *int64
@@ -79,11 +81,43 @@ type CreateOrderInput struct {
 }
 
 func (u *OrderUsecase) CreateOrder(ctx context.Context, input CreateOrderInput) (*domain.Order, error) {
+    if len(input.RequestID) > 64 {
+        return nil, errors.New("invalid request ID")
+    }
     tx, err := u.db.Begin(ctx)
     if err != nil {
         return nil, err
     }
     defer tx.Rollback(ctx)
+
+    account, err := u.accountRepo.GetByUserIDAndTypeTx(ctx, tx, input.UserID, "cash")
+    if err != nil {
+        return nil, errors.New("account not found")
+    }
+
+    idempotencyKey := ""
+    if input.RequestID != "" {
+        idempotencyKey = fmt.Sprintf("purchase:%d:%s", input.UserID, input.RequestID)
+        var existingID int64
+        err := tx.QueryRow(ctx, `SELECT reference_id FROM ledger_transactions
+            WHERE idempotency_key = $1 AND type = 'purchase'`, idempotencyKey).Scan(&existingID)
+        if err == nil {
+            if err := tx.Rollback(ctx); err != nil {
+                return nil, err
+            }
+            existing, err := u.GetOrderByID(ctx, input.UserID, existingID)
+            if err != nil {
+                return nil, err
+            }
+            if existing.OfferID != input.OfferID {
+                return nil, errors.New("request ID already used for a different order")
+            }
+            return existing, nil
+        }
+        if !errors.Is(err, pgx.ErrNoRows) {
+            return nil, err
+        }
+    }
 
     offer, err := u.offerRepo.GetByID(ctx, input.OfferID)
     if err != nil {
@@ -94,11 +128,6 @@ func (u *OrderUsecase) CreateOrder(ctx context.Context, input CreateOrderInput) 
     }
     if time.Now().After(offer.EndAt) {
         return nil, errors.New("offer expired")
-    }
-
-    account, err := u.accountRepo.GetByUserIDAndTypeTx(ctx, tx, input.UserID, "cash")
-    if err != nil {
-        return nil, errors.New("account not found")
     }
 
     bonusAcc, err := u.bonusRepo.GetByUserIDTx(ctx, tx, input.UserID)
@@ -145,7 +174,7 @@ func (u *OrderUsecase) CreateOrder(ctx context.Context, input CreateOrderInput) 
     }
 
     total := afterDiscount - bonusUsed
-    commission := total * domain.CommissionRate
+    commission := math.Round(total * domain.CommissionRate * 100) / 100
 
     if total > account.Balance {
         return nil, domain.ErrInsufficientBalance
@@ -168,7 +197,9 @@ func (u *OrderUsecase) CreateOrder(ctx context.Context, input CreateOrderInput) 
         return nil, err
     }
 
-    idempotencyKey := generateOrderIdempotencyKey(input.UserID, input.OfferID)
+    if idempotencyKey == "" {
+        idempotencyKey = generateOrderIdempotencyKey(input.UserID, input.OfferID)
+    }
     ledgerTx := &domain.LedgerTransaction{
         Type:           "purchase",
         Status:         "pending",
@@ -262,6 +293,9 @@ func (u *OrderUsecase) GetUserOrders(ctx context.Context, userID int64) ([]domai
 }
 
 func (u *OrderUsecase) UpdateOrderStatus(ctx context.Context, orderID int64, newStatus string) error {
+    if newStatus == domain.OrderStatusRefunded || newStatus == domain.OrderStatusCancelled {
+        return errors.New("use the refund or cancellation operation")
+    }
     order, err := u.orderRepo.GetByID(ctx, orderID)
     if err != nil {
         return errors.New("order not found")
@@ -271,7 +305,11 @@ func (u *OrderUsecase) UpdateOrderStatus(ctx context.Context, orderID int64, new
         return fmt.Errorf("invalid status transition: %s -> %s", order.Status, newStatus)
     }
 
-    return u.orderRepo.UpdateStatus(ctx, orderID, newStatus)
+    changed, err := u.orderRepo.TransitionStatus(ctx, nil, orderID, order.Status, newStatus)
+    if err == nil && !changed {
+        return errors.New("order status changed")
+    }
+    return err
 }
 
 func (u *OrderUsecase) CancelOrder(ctx context.Context, userID, orderID int64) error {
@@ -287,7 +325,7 @@ func (u *OrderUsecase) CancelOrder(ctx context.Context, userID, orderID int64) e
         return errors.New("order cannot be cancelled in current status")
     }
 
-    return u.orderRepo.UpdateStatus(ctx, orderID, domain.OrderStatusCancelled)
+    return u.reverseOrder(ctx, order, domain.OrderStatusCancelled, "отмена покупателем")
 }
 
 // OrderAmount — сумма заказа к оплате (для журнала).
@@ -300,13 +338,6 @@ func (u *OrderUsecase) OrderAmount(ctx context.Context, orderID int64) float64 {
 
 // RefundOrder – возврат средств по заказу (только для paid или completed)
 func (u *OrderUsecase) RefundOrder(ctx context.Context, orderID int64, reason string) error {
-    tx, err := u.db.Begin(ctx)
-    if err != nil {
-        return err
-    }
-    defer tx.Rollback(ctx)
-
-    // 1. Получаем заказ
     order, err := u.orderRepo.GetByID(ctx, orderID)
     if err != nil {
         return errors.New("order not found")
@@ -317,7 +348,36 @@ func (u *OrderUsecase) RefundOrder(ctx context.Context, orderID int64, reason st
         return errors.New("order cannot be refunded in current status")
     }
 
-    // 3. Возвращаем деньги студенту
+    return u.reverseOrder(ctx, order, domain.OrderStatusRefunded, reason)
+}
+
+// RefundAtDoor only applies to a ticket that has not been used.
+func (u *OrderUsecase) RefundAtDoor(ctx context.Context, orderID int64, reason string) error {
+    order, err := u.orderRepo.GetByID(ctx, orderID)
+    if err != nil {
+        return errors.New("order not found")
+    }
+    if order.Status != domain.OrderStatusPaid {
+        return errors.New("order is not eligible for refund at the door")
+    }
+    return u.reverseOrder(ctx, order, domain.OrderStatusRefunded, reason)
+}
+
+func (u *OrderUsecase) reverseOrder(ctx context.Context, order *domain.Order, status, reason string) error {
+    tx, err := u.db.Begin(ctx)
+    if err != nil {
+        return err
+    }
+    defer tx.Rollback(ctx)
+
+    changed, err := u.orderRepo.TransitionStatus(ctx, tx, order.ID, order.Status, status)
+    if err != nil {
+        return err
+    }
+    if !changed {
+        return errors.New("order status changed")
+    }
+
     account, err := u.accountRepo.GetByUserIDAndTypeTx(ctx, tx, order.UserID, "cash")
     if err != nil {
         return errors.New("account not found")
@@ -328,7 +388,7 @@ func (u *OrderUsecase) RefundOrder(ctx context.Context, orderID int64, reason st
     }
 
     // 4. Создаём ledger-транзакцию типа refund
-    idempotencyKey := generateRefundIdempotencyKey(order.UserID, order.ID)
+    idempotencyKey := fmt.Sprintf("order-reversal:%d", order.ID)
     ledgerTx := &domain.LedgerTransaction{
         Type:           "refund",
         Status:         "pending",
@@ -398,11 +458,6 @@ func (u *OrderUsecase) RefundOrder(ctx context.Context, orderID int64, reason st
         }
     }
 
-    // 7. Обновляем статус заказа
-    if err := u.orderRepo.UpdateStatusTx(ctx, tx, order.ID, domain.OrderStatusRefunded); err != nil {
-        return err
-    }
-
     if err := tx.Commit(ctx); err != nil {
         return err
     }
@@ -415,12 +470,6 @@ func generateOrderIdempotencyKey(userID, offerID int64) string {
     b := make([]byte, 16)
     rand.Read(b)
     return fmt.Sprintf("order-%d-%d-%x", userID, offerID, b)
-}
-
-func generateRefundIdempotencyKey(userID, orderID int64) string {
-    b := make([]byte, 16)
-    rand.Read(b)
-    return fmt.Sprintf("refund-%d-%d-%x", userID, orderID, b)
 }
 
 // GetOrderByID возвращает заказ по ID с проверкой принадлежности пользователю
@@ -444,11 +493,18 @@ func (u *OrderUsecase) ConfirmOrderPayment(ctx context.Context, userID, orderID 
     if order.UserID != userID {
         return errors.New("access denied")
     }
+    if order.Status == domain.OrderStatusPaid {
+        return nil
+    }
     if order.Status != domain.OrderStatusCreated {
         return errors.New("order already processed")
     }
-    if err := u.orderRepo.UpdateStatus(ctx, orderID, domain.OrderStatusPaid); err != nil {
+    changed, err := u.orderRepo.TransitionStatus(ctx, nil, orderID, domain.OrderStatusCreated, domain.OrderStatusPaid)
+    if err != nil {
         return err
+    }
+    if !changed {
+        return errors.New("order status changed")
     }
 
     // Если это ивент — регистрируем участника как going

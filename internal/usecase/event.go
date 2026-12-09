@@ -273,7 +273,7 @@ func (u *EventUsecase) canViewEvent(ctx context.Context, userID int64, e *domain
 }
 
 // ScheduleEvent — создаёт order со статусом created.
-func (u *EventUsecase) ScheduleEvent(ctx context.Context, userID, eventID int64) (*domain.Order, error) {
+func (u *EventUsecase) ScheduleEvent(ctx context.Context, userID, eventID int64, requestID string) (*domain.Order, error) {
     event, err := u.GetEvent(ctx, eventID, userID)
     if err != nil {
         return nil, err
@@ -284,6 +284,7 @@ func (u *EventUsecase) ScheduleEvent(ctx context.Context, userID, eventID int64)
     return u.orderUsecase.CreateOrder(ctx, CreateOrderInput{
         UserID:      userID,
         OfferID:     eventID,
+        RequestID:   requestID,
         BonusPoints: 0,
     })
 }

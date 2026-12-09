@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api from '../api/client';
 import { useMobileTop } from '../context/MobileChrome';
@@ -33,6 +33,7 @@ const Checkout = () => {
   const [method, setMethod] = useState(params.get('method') === 'sbp' ? 'sbp' : 'wallet');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const purchase = useRef(null);
 
   useMobileTop({
     back: -1,
@@ -88,7 +89,10 @@ const Checkout = () => {
     setBusy(true);
     setError('');
     try {
-      const r = await api.post('/orders', { offer_id: offer.id, bonus_points: bonus });
+      if (purchase.current?.offer_id !== offer.id) {
+        purchase.current = { offer_id: offer.id, bonus_points: bonus, request_id: crypto.randomUUID() };
+      }
+      const r = await api.post('/orders', purchase.current);
       await api.post(`/orders/${r.data.id}/confirm`);
       navigate(`/orders/${r.data.id}`, { replace: true });
     } catch (e) {

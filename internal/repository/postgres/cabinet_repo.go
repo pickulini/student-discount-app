@@ -5,6 +5,7 @@ import (
     "database/sql"
     "errors"
     "fmt"
+    "regexp"
     "strings"
     "time"
 
@@ -514,6 +515,8 @@ func FormatOrderCode(id int64, redeem string) string {
     return fmt.Sprintf("%04d · %s", id%10000, redeem)
 }
 
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
 var ErrCodeFormat = errors.New("bad code format")
 
 // ParseOrderCode принимает «0512 · KX7Q», «0512KX7Q», «0512-kx7q».
@@ -585,11 +588,25 @@ func scanRedeem(row pgx.Row) (*RedeemOrder, error) {
     return &ro, nil
 }
 
-// FindByCode ищет заказ по коду из чека (без проверки принадлежности компании).
-func (r *CabinetRepo) FindByCode(ctx context.Context, digits int64, redeem string) (*RedeemOrder, error) {
-    row := r.db.Pool.QueryRow(ctx, redeemSelect+`
-        WHERE od.redeem_code = $1 AND od.id % 10000 = $2
-        ORDER BY od.id DESC LIMIT 1`, redeem, digits)
+// FindByCode scopes both QR tickets and manual receipt codes to the cashier's companies.
+func (r *CabinetRepo) FindByCode(ctx context.Context, raw string, companyIDs []int64, offerID *int64) (*RedeemOrder, error) {
+    query := redeemSelect + ` WHERE od.company_id = ANY($1)
+        AND ($2::bigint IS NULL OR od.offer_id = $2)`
+    var row pgx.Row
+    if len(raw) == 36 && uuidPattern.MatchString(raw) {
+        row = r.db.Pool.QueryRow(ctx, query+` AND od.ticket_token = $3::uuid`, companyIDs, offerID, raw)
+    } else {
+        digits, redeem, err := ParseOrderCode(raw)
+        if err != nil {
+            return nil, err
+        }
+        row = r.db.Pool.QueryRow(ctx, query+` AND od.redeem_code = $3 AND od.id % 10000 = $4
+            AND NOT EXISTS (SELECT 1 FROM orders duplicate
+                WHERE duplicate.id <> od.id AND duplicate.company_id = ANY($1)
+                  AND ($2::bigint IS NULL OR duplicate.offer_id = $2)
+                  AND duplicate.redeem_code = $3 AND duplicate.id % 10000 = $4)`,
+            companyIDs, offerID, redeem, digits)
+    }
     ro, err := scanRedeem(row)
     if errors.Is(err, pgx.ErrNoRows) {
         return nil, nil
@@ -597,8 +614,8 @@ func (r *CabinetRepo) FindByCode(ctx context.Context, digits int64, redeem strin
     return ro, err
 }
 
-func (r *CabinetRepo) OrderForRedeem(ctx context.Context, orderID int64) (*RedeemOrder, error) {
-    row := r.db.Pool.QueryRow(ctx, redeemSelect+` WHERE od.id = $1`, orderID)
+func (r *CabinetRepo) OrderForRedeem(ctx context.Context, orderID int64, companyIDs []int64) (*RedeemOrder, error) {
+    row := r.db.Pool.QueryRow(ctx, redeemSelect+` WHERE od.id = $1 AND od.company_id = ANY($2)`, orderID, companyIDs)
     ro, err := scanRedeem(row)
     if errors.Is(err, pgx.ErrNoRows) {
         return nil, nil
@@ -607,12 +624,16 @@ func (r *CabinetRepo) OrderForRedeem(ctx context.Context, orderID int64) (*Redee
 }
 
 // MarkRedeemed — погашение: paid → completed. Возвращает false, если заказ уже не в статусе paid.
-func (r *CabinetRepo) MarkRedeemed(ctx context.Context, orderID, userID int64, locationID *int64) (bool, error) {
+func (r *CabinetRepo) MarkRedeemed(ctx context.Context, orderID, userID int64, locationID *int64, companyIDs []int64) (bool, error) {
     tag, err := r.db.Pool.Exec(ctx, `
         UPDATE orders
         SET status = 'completed', redeemed_at = NOW(), completed_at = NOW(), redeemed_by = $2,
             redeemed_location_id = $3, updated_at = NOW()
-        WHERE id = $1 AND status = 'paid'`, orderID, userID, locationID)
+        WHERE id = $1 AND status = 'paid' AND company_id = ANY($4)
+          AND (location_id IS NULL OR location_id = $3)
+          AND ($3::bigint IS NULL OR EXISTS (SELECT 1 FROM company_locations
+              WHERE id = $3 AND company_id = orders.company_id AND COALESCE(is_active, true)))`,
+        orderID, userID, locationID, companyIDs)
     if err != nil {
         return false, err
     }

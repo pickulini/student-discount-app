@@ -41,7 +41,7 @@ func NewRouterProto(
 	loginRateLimitPerMin int,
 ) *chi.Mux {
 	r := chi.NewRouter()
-	r.Use(chiMiddleware.Logger)
+	r.Use(middleware.LogWithoutQuery)
 	r.Use(chiMiddleware.Recoverer)
 	r.Use(middleware.SecurityHeaders)
 	r.Use(middleware.CORS(allowedOrigin))
@@ -287,9 +287,10 @@ func NewRouterProto(
 			r.Get("/api/v1/merchant/cabinet/stats", cabinetHandler.Stats)
 			r.Get("/api/v1/merchant/cabinet/offers", cabinetHandler.MerchantOffers)
 			r.Get("/api/v1/merchant/cabinet/offers/{id}", cabinetHandler.Offer)
-			r.Post("/api/v1/merchant/cabinet/redeem/check", cabinetHandler.RedeemCheck)
+			redeemRateLimit := middleware.RateLimit(120)
+			r.With(redeemRateLimit).Post("/api/v1/merchant/cabinet/redeem/check", cabinetHandler.RedeemCheck)
 			r.Get("/api/v1/merchant/cabinet/redeem/today", cabinetHandler.RedeemToday)
-			r.Post("/api/v1/merchant/cabinet/redeem/{id}", cabinetHandler.Redeem)
+			r.With(redeemRateLimit).Post("/api/v1/merchant/cabinet/redeem/{id}", cabinetHandler.Redeem)
 			r.Post("/api/v1/merchant/cabinet/redeem/{id}/reject", cabinetHandler.RedeemReject)
 		})
 	})

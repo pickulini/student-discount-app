@@ -4,6 +4,7 @@ import (
     "your-project/internal/journal"
     "context"
     "encoding/json"
+    "errors"
     "fmt"
     "net/http"
     "strconv"
@@ -318,7 +319,6 @@ func (h *CabinetHandler) validate(ro *postgres.RedeemOrder, ids []int64, locatio
         return redeemCheckResult{ErrorCode: "not_found", ErrorTitle: "Код не найден",
             ErrorText: "Проверьте цифры и буквы — код состоит из 4 цифр и 4 букв из чека студента."}
     }
-    res := redeemCheckResult{Order: ro}
     own := false
     for _, id := range ids {
         if id == ro.CompanyID {
@@ -329,6 +329,7 @@ func (h *CabinetHandler) validate(ro *postgres.RedeemOrder, ids []int64, locatio
         return redeemCheckResult{ErrorCode: "other_company", ErrorTitle: "Заказ другой компании",
             ErrorText: "Этот код оформлен не в вашей компании. Попросите студента проверить, куда он оформил заказ."}
     }
+    res := redeemCheckResult{Order: ro}
     switch ro.Status {
     case "completed":
         where := "на этой точке"
@@ -348,7 +349,7 @@ func (h *CabinetHandler) validate(ro *postgres.RedeemOrder, ids []int64, locatio
         res.ErrorCode, res.ErrorTitle = "cancelled", "Заказ отменён"
         res.ErrorText = "По заказу № " + orderNo(ro.ID) + " оформлен возврат или отмена. Погасить его нельзя."
     case "paid":
-        if locationID != nil && ro.LocationID != nil && *ro.LocationID != *locationID {
+        if ro.LocationID != nil && (locationID == nil || *ro.LocationID != *locationID) {
             res.ErrorCode, res.ErrorTitle = "other_location", "Заказ другой точки"
             res.ErrorText = "Код оформлен в " + ro.CompanyName
             if ro.LocationAddress != "" {
@@ -356,6 +357,8 @@ func (h *CabinetHandler) validate(ro *postgres.RedeemOrder, ids []int64, locatio
             }
             res.ErrorText += ". Попросите студента проверить адрес."
         }
+    default:
+        res.ErrorCode, res.ErrorTitle = "invalid_status", "Билет недействителен"
     }
     return res
 }
@@ -376,18 +379,18 @@ func (h *CabinetHandler) RedeemCheck(w http.ResponseWriter, r *http.Request) {
     var req struct {
         Code       string `json:"code"`
         LocationID *int64 `json:"location_id"`
+        OfferID    *int64 `json:"offer_id"`
     }
-    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+    if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
         writeError(w, http.StatusBadRequest, "invalid request")
         return
     }
-    digits, redeem, err := postgres.ParseOrderCode(req.Code)
-    if err != nil {
+    ro, err := h.repo.FindByCode(r.Context(), req.Code, ids, req.OfferID)
+    if errors.Is(err, postgres.ErrCodeFormat) {
         writeJSON(w, http.StatusOK, redeemCheckResult{ErrorCode: "bad_format", ErrorTitle: "Неверный формат",
             ErrorText: "Код из чека — 4 цифры и 4 буквы, например 0512 · KX7Q."})
         return
     }
-    ro, err := h.repo.FindByCode(r.Context(), digits, redeem)
     if err != nil {
         writeError(w, http.StatusInternalServerError, "failed: "+err.Error())
         return
@@ -406,10 +409,19 @@ func (h *CabinetHandler) Redeem(w http.ResponseWriter, r *http.Request) {
         return
     }
     var req struct {
+        Code       string `json:"code"`
         LocationID *int64 `json:"location_id"`
+        OfferID    *int64 `json:"offer_id"`
     }
-    _ = json.NewDecoder(r.Body).Decode(&req)
-    ro, err := h.repo.OrderForRedeem(r.Context(), orderID)
+    if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+        writeError(w, http.StatusBadRequest, "invalid request")
+        return
+    }
+    ro, err := h.repo.FindByCode(r.Context(), req.Code, ids, req.OfferID)
+    if errors.Is(err, postgres.ErrCodeFormat) || (err == nil && (ro == nil || ro.ID != orderID)) {
+        writeError(w, http.StatusNotFound, "ticket not found")
+        return
+    }
     if err != nil {
         writeError(w, http.StatusInternalServerError, "failed: "+err.Error())
         return
@@ -419,18 +431,22 @@ func (h *CabinetHandler) Redeem(w http.ResponseWriter, r *http.Request) {
         writeJSON(w, http.StatusConflict, check)
         return
     }
-    done, err := h.repo.MarkRedeemed(r.Context(), orderID, userID, req.LocationID)
+    done, err := h.repo.MarkRedeemed(r.Context(), orderID, userID, req.LocationID, ids)
     if err != nil {
         writeError(w, http.StatusInternalServerError, "failed: "+err.Error())
         return
     }
     if !done {
-        ro, _ = h.repo.OrderForRedeem(r.Context(), orderID)
-        writeJSON(w, http.StatusConflict, h.validate(ro, ids, req.LocationID))
+        ro, _ = h.repo.OrderForRedeem(r.Context(), orderID, ids)
+        check := h.validate(ro, ids, req.LocationID)
+        if check.ErrorCode == "" {
+            check.ErrorCode, check.ErrorTitle = "invalid_location", "Выберите точку этой компании"
+        }
+        writeJSON(w, http.StatusConflict, check)
         return
     }
     journal.Log(r.Context(), userID, journal.OrderRedeem, "order", orderID, "Заказ погашен на кассе")
-    ro, _ = h.repo.OrderForRedeem(r.Context(), orderID)
+    ro, _ = h.repo.OrderForRedeem(r.Context(), orderID, ids)
     writeJSON(w, http.StatusOK, redeemCheckResult{Order: ro})
 }
 
@@ -453,18 +469,18 @@ func (h *CabinetHandler) RedeemReject(w http.ResponseWriter, r *http.Request) {
         writeError(w, http.StatusBadRequest, "укажите причину отказа")
         return
     }
-    ro, err := h.repo.OrderForRedeem(r.Context(), orderID)
+    ro, err := h.repo.OrderForRedeem(r.Context(), orderID, ids)
     if err != nil || ro == nil {
         writeError(w, http.StatusNotFound, "order not found")
         return
     }
-    check := h.validate(ro, ids, nil)
+    check := h.validate(ro, ids, ro.LocationID)
     if check.ErrorCode != "" {
         writeJSON(w, http.StatusConflict, check)
         return
     }
     amount := h.orderUC.OrderAmount(r.Context(), orderID)
-    if err := h.orderUC.RefundOrder(r.Context(), orderID, "отказ на кассе: "+req.Reason); err != nil {
+    if err := h.orderUC.RefundAtDoor(r.Context(), orderID, "отказ на кассе: "+req.Reason); err != nil {
         writeError(w, http.StatusBadRequest, err.Error())
         return
     }
@@ -591,8 +607,11 @@ func (h *CabinetHandler) OrderQR(w http.ResponseWriter, r *http.Request) {
         writeError(w, http.StatusNotFound, "order not found")
         return
     }
-    code := strings.ReplaceAll(postgres.FormatOrderCode(order.ID, order.RedeemCode), " · ", "")
-    qr, err := qrcode.New(code, qrcode.Medium)
+    if order.Status != domain.OrderStatusPaid && order.Status != domain.OrderStatusCompleted {
+        writeError(w, http.StatusNotFound, "ticket not available")
+        return
+    }
+    qr, err := qrcode.New(order.TicketToken, qrcode.Medium)
     if err != nil {
         writeError(w, http.StatusInternalServerError, "qr failed")
         return
@@ -611,7 +630,7 @@ func (h *CabinetHandler) OrderQR(w http.ResponseWriter, r *http.Request) {
     }
     b.WriteString(`"/></svg>`)
     w.Header().Set("Content-Type", "image/svg+xml")
-    w.Header().Set("Cache-Control", "private, max-age=3600")
+    w.Header().Set("Cache-Control", "private, no-store")
     w.Write([]byte(b.String()))
 }
 

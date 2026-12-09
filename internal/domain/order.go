@@ -19,6 +19,7 @@ type Order struct {
     CancelledAt    *time.Time `json:"cancelled_at,omitempty"`
 
     // Код погашения в чеке студента: «0512 · KX7Q» = последние 4 цифры id + RedeemCode.
+    TicketToken string `json:"ticket_token,omitempty"`
     RedeemCode string     `json:"redeem_code,omitempty"`
     RedeemedAt *time.Time `json:"redeemed_at,omitempty"`
 
@@ -64,7 +65,7 @@ func IsValidOrderTransition(from, to string) bool {
 
 // CommissionRate — комиссия сервиса с суммы, которую студент платит деньгами.
 // Используется при создании заказа и в расчётах кабинета партнёра.
-const CommissionRate = 0.02
+const CommissionRate = 0.05
 
 // PayoutDayOfMonth — день месяца, в который партнёрам перечисляется баланс.
 // Показывается в кабинете как «К ВЫПЛАТЕ dd.mm».

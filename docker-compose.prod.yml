@@ -53,7 +53,7 @@ services:
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
       IP_HASH_SECRET: ${IP_HASH_SECRET:?IP_HASH_SECRET must be set}
-      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?PAYMENT_WEBHOOK_SECRET must be set}
+      ENABLE_DEMO_PAYMENTS: "false"
       APP_PORT: 8080
       FRONTEND_URL: ${FRONTEND_URL:?FRONTEND_URL must be set}
     volumes:

@@ -160,7 +160,7 @@ private struct PaperBody: View {
             }
             if active {
                 Text(o.status.str == "completed" ? "ЗАКАЗ ПОГАШЕН" : "ПОКАЖИТЕ НА КАССЕ").font(AppFont.mono(11, .bold)).em(0.06, 11).foregroundColor(p.ink)
-                QRCode(text: code.replacingOccurrences(of: " · ", with: ""))
+                QRCode(text: o.ticket_token.string ?? code.replacingOccurrences(of: " · ", with: ""))
                     .frame(width: 170, height: 170)
                     .opacity(o.status.str == "completed" ? 0.25 : 1)
                 Text("КОД \(code)").font(AppFont.mono(15, .bold)).em(0.08, 15).foregroundColor(p.ink)

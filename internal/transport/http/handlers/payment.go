@@ -17,10 +17,11 @@ import (
 
 type PaymentHandler struct {
     paymentUsecase *usecase.PaymentUsecase
+    demoEnabled bool
 }
 
-func NewPaymentHandler(pu *usecase.PaymentUsecase) *PaymentHandler {
-    return &PaymentHandler{paymentUsecase: pu}
+func NewPaymentHandler(pu *usecase.PaymentUsecase, demoEnabled bool) *PaymentHandler {
+    return &PaymentHandler{paymentUsecase: pu, demoEnabled: demoEnabled}
 }
 
 type InitPaymentRequest struct {
@@ -38,6 +39,10 @@ func safeReturn(p string) string {
 }
 
 func (h *PaymentHandler) InitiatePayment(w http.ResponseWriter, r *http.Request) {
+    if !h.demoEnabled {
+        writeError(w, http.StatusServiceUnavailable, "Платежи временно недоступны")
+        return
+    }
     var req InitPaymentRequest
     if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
         writeError(w, http.StatusBadRequest, "invalid request")
@@ -76,6 +81,10 @@ func (h *PaymentHandler) InitiatePayment(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *PaymentHandler) ConfirmPayment(w http.ResponseWriter, r *http.Request) {
+    if !h.demoEnabled {
+        writeError(w, http.StatusServiceUnavailable, "Платежи временно недоступны")
+        return
+    }
     id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
     if err != nil {
         http.Error(w, "invalid payment id", http.StatusBadRequest)
@@ -143,6 +152,10 @@ func (h *PaymentHandler) ConfirmPayment(w http.ResponseWriter, r *http.Request) 
 
 // PaymentDone — «Оплачено»: итог пополнения и возврат назад (на сайт или в приложение).
 func (h *PaymentHandler) PaymentDone(w http.ResponseWriter, r *http.Request) {
+    if !h.demoEnabled {
+        writeError(w, http.StatusServiceUnavailable, "Платежи временно недоступны")
+        return
+    }
     ret := safeReturn(r.URL.Query().Get("r"))
     amount, _ := strconv.ParseFloat(r.URL.Query().Get("a"), 64)
     w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -246,6 +259,10 @@ form { margin: 0; }
 }
 
 func (h *PaymentHandler) WebhookHandler(w http.ResponseWriter, r *http.Request) {
+    if !h.demoEnabled {
+        writeError(w, http.StatusServiceUnavailable, "Платежи временно недоступны")
+        return
+    }
     body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)) // 1 MB — вебхук не должен быть больше
     if err != nil {
         writeError(w, http.StatusBadRequest, "invalid request")

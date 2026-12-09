@@ -39,7 +39,7 @@ func (r *OrderRepo) Create(ctx context.Context, o *domain.Order) error {
 
 func (r *OrderRepo) GetByID(ctx context.Context, id int64) (*domain.Order, error) {
     query := `SELECT o.id, o.user_id, o.company_id, o.location_id, o.offer_id, o.subtotal, o.discount_amount, o.bonus_amount, o.total_amount, o.commission, o.status, o.created_at, o.completed_at, o.cancelled_at,
-                     o.redeem_code, o.redeemed_at, COALESCE(ofr.title, ''), COALESCE(c.name, ''), ofr.image_url, ofr.address
+                     o.ticket_token::text, o.redeem_code, o.redeemed_at, COALESCE(ofr.title, ''), COALESCE(c.name, ''), ofr.image_url, ofr.address
               FROM orders o
               LEFT JOIN offers ofr ON ofr.id = o.offer_id
               LEFT JOIN companies c ON c.id = o.company_id
@@ -50,7 +50,7 @@ func (r *OrderRepo) GetByID(ctx context.Context, id int64) (*domain.Order, error
         &o.ID, &o.UserID, &companyID, &o.LocationID, &o.OfferID,
         &o.Subtotal, &o.DiscountAmount, &o.BonusAmount, &o.TotalAmount,
         &o.Commission, &o.Status, &o.CreatedAt, &o.CompletedAt, &o.CancelledAt,
-        &o.RedeemCode, &o.RedeemedAt, &o.OfferTitle, &o.CompanyName, &o.OfferImage, &o.OfferAddress,
+        &o.TicketToken, &o.RedeemCode, &o.RedeemedAt, &o.OfferTitle, &o.CompanyName, &o.OfferImage, &o.OfferAddress,
     )
     if companyID.Valid {
         o.CompanyID = companyID.Int64
@@ -109,8 +109,14 @@ func (r *OrderRepo) CreateTx(ctx context.Context, tx pgx.Tx, o *domain.Order) er
     return err
 }
 
-func (r *OrderRepo) UpdateStatusTx(ctx context.Context, tx pgx.Tx, id int64, status string) error {
-    query := `UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2`
-    _, err := tx.Exec(ctx, query, status, id)
-    return err
+func (r *OrderRepo) TransitionStatus(ctx context.Context, tx pgx.Tx, id int64, from, to string) (bool, error) {
+    query := `UPDATE orders SET status = $1, updated_at = NOW(),
+        cancelled_at = CASE WHEN $1 = 'cancelled' THEN NOW() ELSE cancelled_at END
+        WHERE id = $2 AND status = $3`
+    executor := r.db.Pool.Exec
+    if tx != nil {
+        executor = tx.Exec
+    }
+    result, err := executor(ctx, query, to, id, from)
+    return result.RowsAffected() == 1, err
 }

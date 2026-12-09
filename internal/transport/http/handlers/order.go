@@ -20,6 +20,7 @@ func NewOrderHandler(ou *usecase.OrderUsecase) *OrderHandler {
 }
 
 type CreateOrderRequest struct {
+    RequestID   string  `json:"request_id,omitempty"`
     OfferID     int64   `json:"offer_id"`
     LocationID  *int64  `json:"location_id,omitempty"`
     BonusPoints float64 `json:"bonus_points"`
@@ -40,6 +41,7 @@ func (h *OrderHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 
     input := usecase.CreateOrderInput{
         UserID:      userID,
+        RequestID:   req.RequestID,
         OfferID:     req.OfferID,
         LocationID:  req.LocationID,
         BonusPoints: req.BonusPoints,
